@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speel vanaf deze stelling</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 520px; margin: 0 auto; padding: 16px; color: #222; background: #fff; }
+  h1 { font-size: 1.3rem; }
+  #bord { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr)); width: 100%; aspect-ratio: 1; border: 2px solid #5a4030; }
+  .veld { border: 0; padding: 0; display: flex; align-items: center; justify-content: center;
+          font-size: min(9vw, 46px); line-height: 1; cursor: pointer; color: #000; min-width: 0; min-height: 0; overflow: hidden; }
+  .licht { background: #f0d9b5; }
+  .donker { background: #b58863; }
+  .gekozen { background: #7fa650; }
+  .doel { box-shadow: inset 0 0 0 4px #3a7d2c; }
+  .wit { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+  #status { font-weight: 600; min-height: 1.5em; }
+  .knoppen { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; align-items: center; }
+  button.actie, select { font-size: 1rem; padding: 6px 12px; }
+  #fen { width: 100%; box-sizing: border-box; font-family: monospace; padding: 6px; }
+</style>
+</head>
+<body>
+<h1>Speel vanaf deze stelling</h1>
+<p id="status">Laden…</p>
+<div id="bord"></div>
+<div class="knoppen">
+  <button class="actie" id="opnieuw">Opnieuw</button>
+  <button class="actie" id="terug">Zet terug</button>
+  <label>Niveau
+    <select id="niveau">
+      <option value="0">Makkelijk</option>
+      <option value="5" selected>Gemiddeld</option>
+      <option value="12">Sterk</option>
+      <option value="20">Maximaal</option>
+    </select>
+  </label>
+  <label>Promotie
+    <select id="promotie">
+      <option value="q">Dame</option>
+      <option value="r">Toren</option>
+      <option value="b">Loper</option>
+      <option value="n">Paard</option>
+    </select>
+  </label>
+</div>
+<p><label for="fen">Huidige stelling (FEN)</label><input id="fen" readonly></p>
+<p><a id="lichess" target="_blank" rel="noopener">Bekijk in de Lichess-analyse</a></p>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+// Gebruik: schaak.html?fen=4k3/8/8/8/8/8/4P3/4K3_w_-_-_0_1
+// Optioneel: &kleur=w of &kleur=b (jouw kleur; standaard de kleur die aan zet is)
+const ENGINE_URL = "https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js";
+const STUKKEN = { p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚" };
+
+const params = new URLSearchParams(location.search);
+let startFen = (params.get("fen") || "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").replace(/_/g, " ").trim();
+
+const spel = new Chess();
+const geldig = spel.load(startFen);
+const mensKleur = ["w", "b"].includes(params.get("kleur")) ? params.get("kleur") : spel.turn();
+let gekozen = null;
+let motor = null;
+let denkt = false;
+
+const el = id => document.getElementById(id);
+
+function teken() {
+  const bord = el("bord");
+  bord.innerHTML = "";
+  const rijen = [8, 7, 6, 5, 4, 3, 2, 1];
+  const lijnen = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  if (mensKleur === "b") { rijen.reverse(); lijnen.reverse(); }
+  const doelen = gekozen ? spel.moves({ square: gekozen, verbose: true }).map(z => z.to) : [];
+
+  for (const rij of rijen) {
+    for (const lijn of lijnen) {
+      const naam = lijn + rij;
+      const stuk = spel.get(naam);
+      const knop = document.createElement("button");
+      const donker = (lijn.charCodeAt(0) - 97 + rij) % 2 === 1;
+      knop.className = "veld " + (donker ? "donker" : "licht");
+      if (naam === gekozen) knop.classList.add("gekozen");
+      if (doelen.includes(naam)) knop.classList.add("doel");
+      knop.dataset.veld = naam;
+      knop.setAttribute("aria-label", naam);
+      if (stuk) {
+        // ︎ voorkomt dat iPhone/iPad de pion als emoji tekent
+        knop.textContent = STUKKEN[stuk.type] + "︎";
+        if (stuk.color === "w") knop.classList.add("wit");
+      }
+      knop.onclick = () => klik(naam);
+      bord.appendChild(knop);
+    }
+  }
+  el("fen").value = spel.fen();
+  el("lichess").href = "https://lichess.org/analysis/" + spel.fen().replace(/ /g, "_");
+  el("status").textContent = statusTekst();
+}
+
+function statusTekst() {
+  const kleur = spel.turn() === "w" ? "Wit" : "Zwart";
+  if (spel.in_checkmate()) return "Mat! " + (spel.turn() === "w" ? "Zwart" : "Wit") + " wint.";
+  if (spel.in_stalemate()) return "Pat: remise.";
+  if (spel.in_draw() || spel.in_threefold_repetition()) return "Remise.";
+  if (spel.turn() !== mensKleur) return motor ? "De computer denkt na…" : "Computer niet beschikbaar.";
+  return kleur + " (jij) is aan zet" + (spel.in_check() ? ", je staat schaak" : "") + ".";
+}
+
+function klik(naam) {
+  if (denkt || spel.turn() !== mensKleur || spel.game_over()) return;
+  if (gekozen) {
+    const zet = spel.move({ from: gekozen, to: naam, promotion: el("promotie").value });
+    if (zet) { gekozen = null; teken(); computerZet(); return; }
+  }
+  const stuk = spel.get(naam);
+  gekozen = stuk && stuk.color === mensKleur ? naam : null;
+  teken();
+}
+
+function computerZet() {
+  if (!motor || spel.game_over() || spel.turn() === mensKleur) return;
+  denkt = true;
+  motor.postMessage("setoption name Skill Level value " + el("niveau").value);
+  motor.postMessage("position fen " + spel.fen());
+  motor.postMessage("go movetime 800");
+}
+
+function antwoordVanMotor(event) {
+  const regel = String(event.data);
+  if (!regel.startsWith("bestmove") || !denkt) return;
+  denkt = false;
+  const uci = regel.split(" ")[1];
+  spel.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || "q" });
+  teken();
+}
+
+function startMotor() {
+  // Een worker mag niet rechtstreeks van een ander domein komen, dus eerst ophalen.
+  return fetch(ENGINE_URL)
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(code => {
+      const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+      motor = new Worker(url);
+      motor.onmessage = antwoordVanMotor;
+      motor.postMessage("uci");
+    });
+}
+
+function herstart() {
+  if (motor) motor.terminate();
+  motor = null;
+  denkt = false;
+  gekozen = null;
+  spel.load(startFen);
+  teken();
+  startMotor().then(() => { teken(); computerZet(); }).catch(teken);
+}
+
+el("opnieuw").onclick = herstart;
+el("terug").onclick = () => {
+  if (denkt) return;
+  // Neem zetten terug tot jij weer aan zet bent.
+  if (spel.undo() && spel.turn() !== mensKleur && !spel.undo()) computerZet();
+  gekozen = null;
+  teken();
+};
+
+if (geldig) herstart();
+else el("status").textContent = "Deze FEN is niet geldig. Controleer de link.";
+</script>
+</body>
+</html>
