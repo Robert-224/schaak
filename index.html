@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Speel vanaf deze stelling</title>
+<title>Speel vanaf een stelling</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 520px; margin: 0 auto; padding: 16px; color: #222; background: #fff; }
   h1 { font-size: 1.3rem; }
-  #bord { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr)); width: 100%; aspect-ratio: 1; border: 2px solid #5a4030; }
+  h2 { font-size: 1.05rem; margin: 22px 0 6px; }
+  #bord { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(8, minmax(0, 1fr));
+          width: 100%; aspect-ratio: 1; border: 2px solid #5a4030; }
   .veld { border: 0; padding: 0; display: flex; align-items: center; justify-content: center;
           font-size: min(9vw, 46px); line-height: 1; cursor: pointer; color: #000; min-width: 0; min-height: 0; overflow: hidden; }
   .licht { background: #f0d9b5; }
@@ -18,13 +20,21 @@
   #status { font-weight: 600; min-height: 1.5em; }
   .knoppen { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; align-items: center; }
   button.actie, select { font-size: 1rem; padding: 6px 12px; }
-  #fen { width: 100%; box-sizing: border-box; font-family: monospace; padding: 6px; }
+  .rij { display: flex; gap: 8px; margin: 4px 0; }
+  .rij input { flex: 1; min-width: 0; font-family: monospace; font-size: 0.9rem; padding: 6px; }
+  .rij button { flex: none; }
+  label.klein { display: block; font-size: 0.9rem; margin-top: 10px; }
+  #melding { min-height: 1.3em; margin: 4px 0; font-size: 0.95rem; }
+  #melding.fout { color: #b00020; }
+  #melding.goed { color: #1b6e2e; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0; }
 </style>
 </head>
 <body>
-<h1>Speel vanaf deze stelling</h1>
+<h1>Speel vanaf een stelling</h1>
 <p id="status">Laden…</p>
 <div id="bord"></div>
+
 <div class="knoppen">
   <button class="actie" id="opnieuw">Opnieuw</button>
   <button class="actie" id="terug">Zet terug</button>
@@ -44,28 +54,80 @@
       <option value="n">Paard</option>
     </select>
   </label>
+  <label>Jij speelt
+    <select id="kleurkeuze">
+      <option value="auto" selected>Kleur die aan zet is</option>
+      <option value="w">Wit</option>
+      <option value="b">Zwart</option>
+    </select>
+  </label>
 </div>
-<p><label for="fen">Huidige stelling (FEN)</label><input id="fen" readonly></p>
-<p><a id="lichess" target="_blank" rel="noopener">Bekijk in de Lichess-analyse</a></p>
+
+<h2>Andere stelling laden</h2>
+<label class="klein" for="invoer">Plak een FEN (bijvoorbeeld uit Chessvision.ai)</label>
+<div class="rij">
+  <input id="invoer" placeholder="7k/pp3p1p/1q2bp2/8/2p1P2P/2Pr1P2/P1Q4P/R4BRK w - - 0 1" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button class="actie" id="laad">Laad</button>
+</div>
+<p id="melding"></p>
+
+<h2>Delen en analyseren</h2>
+<div class="links">
+  <a id="lichess" target="_blank" rel="noopener">Analyseer op Lichess</a>
+  <a id="chesscom" target="_blank" rel="noopener">Analyseer op Chess.com</a>
+</div>
+<label class="klein" for="fen">Huidige stelling (FEN)</label>
+<div class="rij">
+  <input id="fen" readonly>
+  <button class="actie" id="kopieerfen">Kopieer</button>
+</div>
+<label class="klein" for="deellink">Speelbare link naar de beginstelling</label>
+<div class="rij">
+  <input id="deellink" readonly>
+  <button class="actie" id="kopieerlink">Kopieer</button>
+</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 <script>
-// Gebruik: schaak.html?fen=4k3/8/8/8/8/8/4P3/4K3_w_-_-_0_1
-// Optioneel: &kleur=w of &kleur=b (jouw kleur; standaard de kleur die aan zet is)
+// Gebruik: ?fen=4k3/8/8/8/8/8/4P3/4K3_w_-_-_0_1   (optioneel: &kleur=w of &kleur=b)
 const ENGINE_URL = "https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js";
+const STANDAARD_FEN = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
 const STUKKEN = { p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚" };
+const el = id => document.getElementById(id);
+
+// Maakt van een (onvolledige) FEN een volledige. "_" wordt een spatie.
+function normaliseer(tekst) {
+  let delen = String(tekst).replace(/_/g, " ").trim().split(/\s+/);
+  const aanvulling = ["w", "-", "-", "0", "1"];
+  if (delen.length < 6) delen = delen.concat(aanvulling.slice(delen.length - 1));
+  return delen.join(" ");
+}
+
+function geldigeFen(tekst) {
+  const fen = normaliseer(tekst);
+  const bordDeel = fen.split(" ")[0];
+  // chess.js controleert niet of beide koningen er zijn; dat doen we hier zelf.
+  if ((bordDeel.match(/K/g) || []).length !== 1 || (bordDeel.match(/k/g) || []).length !== 1) return null;
+  const proef = new Chess();
+  return proef.load(fen) ? proef.fen() : null;
+}
 
 const params = new URLSearchParams(location.search);
-let startFen = (params.get("fen") || "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").replace(/_/g, " ").trim();
+let startFen = geldigeFen(params.get("fen") || STANDAARD_FEN);
+const fenUitLink = params.get("fen");
+if (["w", "b"].includes(params.get("kleur"))) el("kleurkeuze").value = params.get("kleur");
 
 const spel = new Chess();
-const geldig = spel.load(startFen);
-const mensKleur = ["w", "b"].includes(params.get("kleur")) ? params.get("kleur") : spel.turn();
+let mensKleur = "w";
 let gekozen = null;
 let motor = null;
+let motorCode = null;
 let denkt = false;
 
-const el = id => document.getElementById(id);
+function bepaalKleur() {
+  const keuze = el("kleurkeuze").value;
+  return keuze === "auto" ? startFen.split(" ")[1] : keuze;
+}
 
 function teken() {
   const bord = el("bord");
@@ -95,9 +157,24 @@ function teken() {
       bord.appendChild(knop);
     }
   }
-  el("fen").value = spel.fen();
-  el("lichess").href = "https://lichess.org/analysis/" + spel.fen().replace(/ /g, "_");
+  const fen = spel.fen();
+  el("fen").value = fen;
+  el("lichess").href = "https://lichess.org/analysis/" + fen.replace(/ /g, "_");
+  el("chesscom").href = "https://www.chess.com/analysis?fen=" + encodeURIComponent(fen);
+  el("deellink").value = deelLink();
   el("status").textContent = statusTekst();
+}
+
+function deelLink() {
+  const basis = location.href.split("#")[0].split("?")[0];
+  let link = basis + "?fen=" + startFen.replace(/ /g, "_");
+  if (el("kleurkeuze").value !== "auto") link += "&kleur=" + el("kleurkeuze").value;
+  return link;
+}
+
+function werkAdresBij() {
+  // Op sommige plekken (zoals een lokaal bestand) mag dit niet; dat is niet erg.
+  try { history.replaceState(null, "", deelLink().replace(/^[^?]*/, "")); } catch (e) {}
 }
 
 function statusTekst() {
@@ -138,15 +215,16 @@ function antwoordVanMotor(event) {
 }
 
 function startMotor() {
-  // Een worker mag niet rechtstreeks van een ander domein komen, dus eerst ophalen.
-  return fetch(ENGINE_URL)
-    .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
-    .then(code => {
-      const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
-      motor = new Worker(url);
-      motor.onmessage = antwoordVanMotor;
-      motor.postMessage("uci");
-    });
+  // Een worker mag niet rechtstreeks van een ander domein komen, dus eerst ophalen (één keer).
+  if (!motorCode) {
+    motorCode = fetch(ENGINE_URL).then(r => { if (!r.ok) throw new Error(r.status); return r.text(); });
+  }
+  return motorCode.then(code => {
+    const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+    motor = new Worker(url);
+    motor.onmessage = antwoordVanMotor;
+    motor.postMessage("uci");
+  });
 }
 
 function herstart() {
@@ -155,8 +233,40 @@ function herstart() {
   denkt = false;
   gekozen = null;
   spel.load(startFen);
+  mensKleur = bepaalKleur();
   teken();
-  startMotor().then(() => { teken(); computerZet(); }).catch(teken);
+  startMotor().then(() => { teken(); computerZet(); }).catch(() => { motorCode = null; teken(); });
+}
+
+function melding(tekst, soort) {
+  const m = el("melding");
+  m.textContent = tekst;
+  m.className = soort || "";
+}
+
+function laadInvoer() {
+  const tekst = el("invoer").value.trim();
+  if (!tekst) { melding("Plak eerst een FEN in het veld.", "fout"); return; }
+  const fen = geldigeFen(tekst);
+  if (!fen) { melding("Dit is geen geldige FEN. Controleer of er twee koningen op het bord staan en of alle acht rijen kloppen.", "fout"); return; }
+  startFen = fen;
+  el("invoer").value = "";
+  melding("Stelling geladen. Je kunt nu spelen of de link hieronder delen.", "goed");
+  werkAdresBij();
+  herstart();
+}
+
+function kopieer(veld, knop) {
+  const oud = knop.textContent;
+  const klaar = () => { knop.textContent = "Gekopieerd"; setTimeout(() => { knop.textContent = oud; }, 1500); };
+  veld.focus();
+  veld.select();
+  veld.setSelectionRange(0, 99999);
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(veld.value).then(klaar).catch(() => { try { document.execCommand("copy"); klaar(); } catch (e) {} });
+  } else {
+    try { document.execCommand("copy"); klaar(); } catch (e) {}
+  }
 }
 
 el("opnieuw").onclick = herstart;
@@ -167,9 +277,22 @@ el("terug").onclick = () => {
   gekozen = null;
   teken();
 };
+el("laad").onclick = laadInvoer;
+el("invoer").addEventListener("keydown", e => { if (e.key === "Enter") laadInvoer(); });
+el("kleurkeuze").onchange = () => { werkAdresBij(); herstart(); };
+el("kopieerfen").onclick = () => kopieer(el("fen"), el("kopieerfen"));
+el("kopieerlink").onclick = () => kopieer(el("deellink"), el("kopieerlink"));
 
-if (geldig) herstart();
-else el("status").textContent = "Deze FEN is niet geldig. Controleer de link.";
+if (startFen) {
+  herstart();
+} else {
+  startFen = STANDAARD_FEN;
+  spel.load(startFen);
+  mensKleur = bepaalKleur();
+  teken();
+  el("status").textContent = "De FEN in de link is niet geldig. Plak hieronder een andere stelling.";
+  melding("De FEN in de link was niet geldig; hier staat een voorbeeldstelling.", "fout");
+}
 </script>
 </body>
 </html>
